@@ -3634,6 +3634,98 @@ fn run_npm_aliases_map_to_canonical_flags() {
     );
 }
 
+#[test]
+fn install_hoists_workspace_member_deps_before_root_postinstall() {
+    let dir = unique_test_cache();
+    let cache = dir.join("cache");
+    let data = dir.join("data");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("packages/app")).unwrap();
+    std::fs::create_dir_all(dir.join("vendor/scoped-dep")).unwrap();
+
+    std::fs::write(
+        dir.join("pnpm-workspace.yaml"),
+        "packages:\n  - packages/*\nnodeLinker: hoisted\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        r#"{"name":"root","version":"1.0.0","private":true,"packageManager":"pnpm@11.0.0","scripts":{"postinstall":"node -e \"require('fs').rmSync('packages/app/node_modules',{recursive:true,force:true})\" "}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("packages/app/package.json"),
+        r#"{"name":"app","version":"1.0.0","dependencies":{"@scope/scoped-dep":"file:../../vendor/scoped-dep"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("vendor/scoped-dep/package.json"),
+        r#"{"name":"@scope/scoped-dep","version":"1.0.0","main":"index.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("vendor/scoped-dep/index.js"),
+        "module.exports = 'linked';\n",
+    )
+    .unwrap();
+
+    let run_install = || {
+        Command::new(nub_binary())
+            .arg("install")
+            .current_dir(&dir)
+            .env("XDG_CACHE_HOME", &cache)
+            .env("XDG_DATA_HOME", &data)
+            .output()
+            .expect("spawn nub install")
+    };
+
+    let first = run_install();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "initial install failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&first.stdout),
+        String::from_utf8_lossy(&first.stderr)
+    );
+
+    std::fs::remove_dir_all(dir.join("node_modules")).unwrap();
+    let second = run_install();
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "lockfile install failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&second.stdout),
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    assert!(
+        dir.join("node_modules/@scope/scoped-dep/index.js").exists(),
+        "hoisted workspace member dependency must be available from root node_modules"
+    );
+    assert!(
+        !dir.join("packages/app/node_modules/@scope/scoped-dep")
+            .exists(),
+        "test postinstall should have pruned the member node_modules tree"
+    );
+
+    let resolved = Command::new("node")
+        .args([
+            "-e",
+            "console.log(require(require.resolve('@scope/scoped-dep', { paths: ['packages/app'] })))",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("spawn node");
+    assert_eq!(
+        resolved.status.code(),
+        Some(0),
+        "workspace member dependency must resolve via hoisted root node_modules after root postinstall prunes the member tree\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&resolved.stdout),
+        String::from_utf8_lossy(&resolved.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&resolved.stdout).trim(), "linked");
+}
+
 // ── PM-management verbs (A2 passthrough disabled) ────────────────────────────
 
 /// A deliberately-excluded engine verb (`deploy`) errors non-zero with its
