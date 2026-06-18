@@ -4,7 +4,7 @@ nub's PM surface is aube's command layer embedded as an engine, and its lockfile
 
 ## The gates
 
-- **pnpm** — nub writes `pnpm-lock.yaml`; real pnpm (pinned, via `npx pnpm@<pin>`) must accept it with `install --frozen-lockfile`, and a follow-up *mutable* `pnpm install` must leave the lockfile byte-identical (zero churn — pnpm already considers it canonical).
+- **pnpm** — nub writes `pnpm-lock.yaml`; seeded graph-equal pnpm lockfiles must stay byte-identical, real pnpm (pinned, via `npx pnpm@<pin>`) must accept the result with `install --frozen-lockfile`, and a follow-up *mutable* `pnpm install` must leave the lockfile byte-identical (zero churn — pnpm already considers it canonical).
 - **npm** — nub writes `package-lock.json`; real `npm ci` (pinned via `npx npm@<pin>`) must accept it, and a follow-up `npm install` must leave it byte-identical.
 - **bun** — nub writes `bun.lock`; real `bun install --frozen-lockfile` must accept it.
 - **yarn** — inverted: nub's write gate must *refuse* to mutate a detected `yarn.lock` (yarn write fidelity is unproven in the engine, so refusal is the contract). The leg seeds a classic `yarn.lock`, attempts `nub add`, and passes only on non-zero exit + an error that names `yarn.lock` + a byte-identical `yarn.lock` + no stray lockfile of another format.
@@ -23,6 +23,7 @@ Every nub invocation's captured output is additionally swept for the string `aub
 | `scoped` | scoped packages, including scoped transitives (`@babel/code-frame`) | `install` |
 | `git-dep` | a git dependency pinned to a tag (`github:vercel/ms#2.1.3`) | `install` |
 | `patched` | the full patch workflow — `nub patch ms@2.1.3` → edit → `nub patch-commit`, then the real PM must both accept the lockfile *and* link the patched content (`fixture_post_check`) | `install` + `patch` + `patch-commit` |
+| `workspace-patched-lock` | a pnpm 11-seeded lockfile whose `patchedDependencies` scalar is the patch hash while `pnpm-workspace.yaml` carries the patch path | `install` |
 
 ## Red list
 
@@ -38,6 +39,6 @@ FORMATS="pnpm yarn" tests/aube-conformance/run.sh target/debug/nub   # subset of
 SANDBOX_ROOT=/abs/path KEEP=1 tests/aube-conformance/run.sh target/debug/nub  # keep evidence
 ```
 
-Requirements: network access to registry.npmjs.org and github.com (these are real installs — that is the point), `node`/`npx` on `PATH`, and `bun` on `PATH` for the bun leg. pnpm and npm are exact-pinned inside `run.sh` (`PNPM_PIN`, `NPM_PIN`) and fetched per-run via npx into the sandbox; bun is pinned in CI via `oven-sh/setup-bun` and only soft-checked locally. The sandbox redirects `HOME` and all `XDG_*` dirs to absolute paths under a fresh temp root (aube mis-handles relative `XDG_DATA_HOME`), so nothing from the dev box leaks in and nothing leaks out; on failure the sandbox is kept and each scenario's full log (`logs/<fixture>--<format>.log`) plus the staged project (`runs/<fixture>--<format>/`) are available for forensics.
+Requirements: network access to registry.npmjs.org and github.com (these are real installs — that is the point), `node`/`npx` on `PATH`, and `bun` on `PATH` for the bun leg. pnpm and npm are exact-pinned inside `run.sh` (`PNPM_PIN`, `PNPM_WORKSPACE_PATCHED_LOCK_PIN`, `NPM_PIN`) and fetched per-run via npx into the sandbox; bun is pinned in CI via `oven-sh/setup-bun` and only soft-checked locally. The sandbox redirects `HOME` and all `XDG_*` dirs to absolute paths under a fresh temp root (aube mis-handles relative `XDG_DATA_HOME`), so nothing from the dev box leaks in and nothing leaks out; on failure the sandbox is kept and each scenario's full log (`logs/<fixture>--<format>.log`) plus the staged project (`runs/<fixture>--<format>/`) are available for forensics.
 
 CI: the `aube-conformance` job in [`.github/workflows/aube-parity.yml`](../../.github/workflows/aube-parity.yml), one ubuntu shard, gated on the vendor gitlink + this harness's paths (same cost rationale as the parity job — the dominant variable in the verdict is the engine pin; nub-side `pm_engine` changes that need a conformance check can always re-run it locally or touch the harness).

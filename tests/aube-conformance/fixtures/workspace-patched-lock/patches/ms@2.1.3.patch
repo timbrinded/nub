@@ -1,0 +1,10 @@
+diff --git a/index.js b/index.js
+index ea734fb73820316ed1c0f6a2f6e96dce0e3eb6f0..f854f11f4b95014ae1b4750897b1ae81063f8996 100644
+--- a/index.js
++++ b/index.js
+@@ -160,3 +160,5 @@ function plural(ms, msAbs, n, name) {
+   var isPlural = msAbs >= n * 1.5;
+   return Math.round(ms / n) + ' ' + name + (isPlural ? 's' : '');
+ }
++
++module.exports.NUB_WORKSPACE_PATCHED = true;

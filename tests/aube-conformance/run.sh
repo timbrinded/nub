@@ -45,10 +45,11 @@ shift
 # comes from PATH and CI pins it via oven-sh/setup-bun (BUN_PIN below is the
 # version CI installs — locally a different bun only produces a warning).
 PNPM_PIN=10.15.1
+PNPM_WORKSPACE_PATCHED_LOCK_PIN=11.2.2
 NPM_PIN=11.13.0
 BUN_PIN=1.3.14
 
-ALL_FIXTURES=(simple workspace peer-heavy overrides platform-optional scoped git-dep patched)
+ALL_FIXTURES=(simple workspace peer-heavy overrides platform-optional scoped git-dep patched workspace-patched-lock)
 FIXTURES=("$@")
 [ ${#FIXTURES[@]} -gt 0 ] || FIXTURES=("${ALL_FIXTURES[@]}")
 FORMATS="${FORMATS:-pnpm npm bun yarn nub}"
@@ -87,13 +88,21 @@ esac
 # Format steering must come only from the per-leg env below.
 unset npm_config_default_lockfile_format NPM_CONFIG_DEFAULT_LOCKFILE_FORMAT 2>/dev/null || true
 
-run_pnpm() { npx -y "pnpm@$PNPM_PIN" "$@"; }
+run_pnpm() { npx -y "pnpm@${PNPM_JUDGE_PIN:-$PNPM_PIN}" "$@"; }
 run_npm()  { npx -y "npm@$NPM_PIN" "$@"; }
+
+pnpm_pin_for_fixture() {
+  case "$1" in
+    workspace-patched-lock) echo "$PNPM_WORKSPACE_PATCHED_LOCK_PIN" ;;
+    *) echo "$PNPM_PIN" ;;
+  esac
+}
 
 echo "== nub lockfile conformance =="
 echo "nub:     $NUB ($("$NUB" --version 2>/dev/null || echo '?'))"
 echo "node:    $(node --version)"
-echo "pnpm:    $PNPM_PIN (pinned via npx)"
+echo "pnpm:    $PNPM_PIN (default pinned via npx)"
+echo "pnpm-11: $PNPM_WORKSPACE_PATCHED_LOCK_PIN (workspace-patched-lock fixture)"
 echo "npm:     $NPM_PIN (pinned via npx)"
 BUN_ACTUAL="$(bun --version 2>/dev/null || echo MISSING)"
 echo "bun:     $BUN_ACTUAL (CI pin: $BUN_PIN)"
@@ -139,6 +148,9 @@ fixture_post_check() {
     patched)
       grep -q NUB_PATCHED "$2/node_modules/ms/index.js" 2>/dev/null \
         || { echo "FAILED: real PM install did not apply the patch" >>"$3"; return 1; } ;;
+    workspace-patched-lock)
+      grep -q NUB_WORKSPACE_PATCHED "$2/node_modules/ms/index.js" 2>/dev/null \
+        || { echo "FAILED: real pnpm install did not apply the workspace patch" >>"$3"; return 1; } ;;
   esac
   return 0
 }
@@ -162,6 +174,8 @@ skip_reason() {
     # cannot carry a patch entry and `npm ci` will never apply one, so no
     # lockfile nub writes can make the post-check pass.
     patched--npm) echo "npm has no patched-dependency construct" ;;
+    workspace-patched-lock--npm|workspace-patched-lock--bun|workspace-patched-lock--yarn|workspace-patched-lock--nub)
+      echo "fixture seeds a pnpm lockfile to test pnpm no-churn" ;;
     *) echo "" ;;
   esac
 }
@@ -210,14 +224,24 @@ stage_fixture() {
 
 leg_pnpm() {
   local proj="$1" log="$2" fixture="$3"
+  local pnpm_pin
+  pnpm_pin="$(pnpm_pin_for_fixture "$fixture")"
+  local seeded_lock="$log.lock-seeded"
+  if [ -f "$proj/pnpm-lock.yaml" ] && [ "$(fixture_cmd "$fixture")" = install ]; then
+    cp "$proj/pnpm-lock.yaml" "$seeded_lock"
+  fi
   nub_mutation "$log" "$proj" pnpm "$fixture" || { echo "FAILED: nub step (exit $?)" >>"$log"; return 1; }
   [ -f "$proj/pnpm-lock.yaml" ] || { echo "FAILED: nub wrote no pnpm-lock.yaml" >>"$log"; return 1; }
+  if [ -f "$seeded_lock" ]; then
+    cmp -s "$seeded_lock" "$proj/pnpm-lock.yaml" \
+      || { echo "FAILED: nub install rewrote an existing graph-equal pnpm-lock.yaml:" >>"$log"; diff -u "$seeded_lock" "$proj/pnpm-lock.yaml" >>"$log" || true; return 1; }
+  fi
   wipe_node_modules "$proj"
-  ( cd "$proj" && step "$log" "real pnpm frozen accept" run_pnpm install --frozen-lockfile ) \
+  ( cd "$proj" && PNPM_JUDGE_PIN="$pnpm_pin" step "$log" "real pnpm $pnpm_pin frozen accept" run_pnpm install --frozen-lockfile ) \
     || { echo "FAILED: real pnpm rejected the lockfile (--frozen-lockfile)" >>"$log"; return 1; }
   fixture_post_check "$fixture" "$proj" "$log" || return 1
   cp "$proj/pnpm-lock.yaml" "$log.lock-before"
-  ( cd "$proj" && step "$log" "real pnpm zero-churn rewrite" run_pnpm install ) \
+  ( cd "$proj" && PNPM_JUDGE_PIN="$pnpm_pin" step "$log" "real pnpm $pnpm_pin zero-churn rewrite" run_pnpm install ) \
     || { echo "FAILED: real pnpm mutable install errored" >>"$log"; return 1; }
   cmp -s "$log.lock-before" "$proj/pnpm-lock.yaml" \
     || { echo "FAILED: real pnpm rewrote the lockfile (churn):" >>"$log"; diff -u "$log.lock-before" "$proj/pnpm-lock.yaml" >>"$log" || true; return 1; }
